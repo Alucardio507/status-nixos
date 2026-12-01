@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Only installs Nix itself. No binary cache is used.
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       # Evaluates every output and builds checks.<system>.source
       # (cargo build + cargo test inside the Nix sandbox).
       - run: nix flake check --print-build-logs
