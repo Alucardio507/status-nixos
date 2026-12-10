@@ -1,0 +1,80 @@
+name: Release
+
+# Push a tag like v0.1.0 (see scripts/release.sh) to build binaries,
+# publish a GitHub Release, and commit the new release.json to main.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          # Linux binaries are static (musl) so they run on NixOS unpatched.
+          - { system: x86_64-linux,   os: ubuntu-24.04,     target: x86_64-unknown-linux-musl }
+          - { system: aarch64-linux,  os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { system: x86_64-darwin,  os: macos-latest,     target: x86_64-apple-darwin }
+          - { system: aarch64-darwin, os: macos-latest,     target: aarch64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools # aws-lc-sys needs a musl C compiler
+
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - run: tar -czf "status-nixos-${GITHUB_REF_NAME}-${{ matrix.system }}.tar.gz" -C target/${{ matrix.target }}/release status-nixos
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: "*.tar.gz"
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Write release.json
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          for f in dist/*.tar.gz; do
+            name=$(basename "$f")
+            system=${name#"status-nixos-${GITHUB_REF_NAME}-"}
+            jq -n --arg s "${system%.tar.gz}" --arg u "$base/$name" \
+              --arg h "sha256-$(openssl dgst -sha256 -binary "$f" | base64)" \
+              '{($s): {url: $u, hash: $h}}'
+          done | jq -s --arg v "${GITHUB_REF_NAME#v}" '{version: $v, assets: add}' > release.json
+          cat release.json
+
+      - name: Commit release.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "release: ${GITHUB_REF_NAME} binaries [skip ci]" release.json
+          git push

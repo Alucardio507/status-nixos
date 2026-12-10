@@ -1,0 +1,23 @@
+[package]
+name = "status-nixos"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.99"
+description = "terminal display for NixOS channel status"
+license = "MIT"
+repository = "https://github.com/Alucardio507/nix-status"
+publish = false
+
+[dependencies]
+# TLS: rustls + aws-lc-rs (post-quantum hybrid key exchange) with bundled
+# webpki roots. src/main.rs restricts the provider to TLS 1.3 suites.
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"     # optimize for size instead of speed
+lto = true          # whole-program optimization, drops unused code
+codegen-units = 1   # better optimization, slower build
+panic = "abort"     # removes unwinding machinery
+strip = true        # removes symbols and debug info
