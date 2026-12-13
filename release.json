@@ -1,21 +1,21 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "assets": {
     "aarch64-darwin": {
-      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.3.0/status-nixos-v0.3.0-aarch64-darwin.tar.gz",
-      "hash": "sha256-/JFeC497HyaA+OA7LzckjEf3MET2cuDWECScGNflz20="
+      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.4.0/status-nixos-v0.4.0-aarch64-darwin.tar.gz",
+      "hash": "sha256-fuuujTGHoodhdst/p8epS4y73Tm8ubXkrjmPFLVhklk="
     },
     "aarch64-linux": {
-      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.3.0/status-nixos-v0.3.0-aarch64-linux.tar.gz",
-      "hash": "sha256-oogiNQH89WkvQQOuXlTXLT6pcyf/8uzooObdfYQYaMs="
+      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.4.0/status-nixos-v0.4.0-aarch64-linux.tar.gz",
+      "hash": "sha256-WR5W+T9S4PbazsnUJhpZZtQbd5DfDMqeMnL2enzV1AI="
     },
     "x86_64-darwin": {
-      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.3.0/status-nixos-v0.3.0-x86_64-darwin.tar.gz",
-      "hash": "sha256-ERkMqpaGK2NPXBmoP1SH3hZZ6ooNTAL3ultmOBivzH0="
+      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.4.0/status-nixos-v0.4.0-x86_64-darwin.tar.gz",
+      "hash": "sha256-IU+28E8fHeFjtLG0sbYHvyAQETxShpop8k9IDmzTOQs="
     },
     "x86_64-linux": {
-      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.3.0/status-nixos-v0.3.0-x86_64-linux.tar.gz",
-      "hash": "sha256-9sonqTAstYwl85kCv2zs5EVRmVAwRp0RjoCn5Xac5m4="
+      "url": "https://github.com/Alucardio507/status-nixos/releases/download/v0.4.0/status-nixos-v0.4.0-x86_64-linux.tar.gz",
+      "hash": "sha256-eQBrTlfl2kTc95/XJZTH988QUMhmeSuiltA65svF3y8="
     }
   }
 }
