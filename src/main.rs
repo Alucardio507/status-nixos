@@ -2,7 +2,7 @@
 //! the public NixOS Prometheus instance. Channel status comes from Prometheus;
 //! no build jobs are queried.
 //!
-//! Flags: -a/--all, --json, --no-color, --flake PATH, -h/--help, -V/--version
+//! Flags: -a/--all, --json, --check, --no-color, --flake PATH, -h/--help, -V/--version
 //! Env:   NO_COLOR is respected.
 
 use serde_json::{Value, json};
@@ -22,6 +22,8 @@ const FRESH_DAYS: f64 = 2.0;
 const AGING_DAYS: f64 = 5.0;
 const LABEL_WIDTH: usize = 14;
 const AGE_WIDTH: usize = 18;
+/// `--check` exit code when an update is available (0 = up to date, 1 = error).
+const EXIT_UPDATE: i32 = 10;
 
 // ───────────────────────────── data types ─────────────────────────────
 
@@ -112,6 +114,8 @@ struct Options {
     /// `-a/--all`: also print the table of every channel's head.
     all: bool,
     json: bool,
+    /// `--check`: quiet update check for scripts and the systemd timer.
+    check: bool,
     color: bool,
     /// `--flake PATH`: a flake.lock file or a directory containing one.
     flake: Option<String>,
@@ -653,6 +657,81 @@ fn resolve_channels(channels: &[Channel], local: &LocalInfo) -> Vec<Detected> {
     found
 }
 
+// ───────────────────────────── update check ─────────────────────────────
+
+/// A channel whose head differs from the revision this machine has.
+#[derive(Debug, PartialEq)]
+struct Update {
+    channel: String,
+    have: String,
+    head: String,
+    updated: Option<f64>,
+}
+
+impl Update {
+    /// One line per update. Stable for a given pair of revisions (no relative
+    /// age), so the systemd service can tell whether it already notified.
+    fn line(&self) -> String {
+        let mut text = format!(
+            "{}: {} -> {}",
+            self.channel,
+            short(&self.have, 12),
+            short(&self.head, 12)
+        );
+        if let Some(ts) = self.updated.filter(|ts| *ts > 0.0) {
+            text.push_str(&format!(" (channel updated {})", utc_string(ts)));
+        }
+        text
+    }
+}
+
+/// Compare what this machine has against each detected channel's head.
+///
+/// "What you have" is the locked revision for flake inputs and registry pins,
+/// and the running system revision for channels without one. When several
+/// channels have no revision of their own (e.g. root's `nixos` plus an
+/// `unstable` channel for a few packages), only the `nixos` one is the
+/// system's; the others are skipped instead of reported as always outdated.
+fn check_updates(
+    channels: &[Channel],
+    local: &LocalInfo,
+    detected: &[Detected],
+) -> Result<Vec<Update>, String> {
+    let by_name: HashMap<&str, &Channel> = channels.iter().map(|c| (c.name.as_str(), c)).collect();
+    let revless = detected.iter().filter(|d| d.rev.is_none()).count();
+    let mut compared = 0;
+    let mut updates = Vec::new();
+    for d in detected {
+        let Some(channel) = by_name.get(d.name.as_str()) else {
+            continue;
+        };
+        let have = match (&d.rev, &local.revision) {
+            (Some(rev), _) => rev,
+            (None, Some(sys)) if revless == 1 || d.label == "nixos" => sys,
+            _ => continue,
+        };
+        compared += 1;
+        if *have != channel.revision {
+            updates.push(Update {
+                channel: d.name.clone(),
+                have: have.clone(),
+                head: channel.revision.clone(),
+                updated: channel.updated,
+            });
+        }
+    }
+    if compared == 0 {
+        return Err(if detected.is_empty() {
+            "no channel detected (no nix-channel entries or flake.lock found; try --flake PATH)"
+                .into()
+        } else {
+            "cannot tell which revision you have (no flake.lock pin and no running NixOS revision)"
+                .into()
+        });
+    }
+    Ok(updates)
+}
+
 // ───────────────────────────── rendering ─────────────────────────────
 
 fn render_summary(
@@ -820,6 +899,7 @@ fn parse_args() -> Result<Options, String> {
     let mut opts = Options {
         all: false,
         json: false,
+        check: false,
         color: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
         flake: None,
     };
@@ -828,6 +908,7 @@ fn parse_args() -> Result<Options, String> {
         match arg.as_str() {
             "-a" | "--all" => opts.all = true,
             "--json" => opts.json = true,
+            "--check" => opts.check = true,
             "--no-color" => opts.color = false,
             "--flake" => {
                 opts.flake = Some(
@@ -841,9 +922,11 @@ fn parse_args() -> Result<Options, String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: status-nixos [-a|--all] [--json] [--no-color] [--flake PATH] [--version]\n\n  \
+                    "Usage: status-nixos [-a|--all] [--json] [--check] [--no-color] [--flake PATH] [--version]\n\n  \
                      -a, --all      also list the head of every channel\n  \
                      --json         machine-readable output (always includes every channel)\n  \
+                     --check        print only pending updates; exit 0 = up to date,\n                 \
+                     10 = update available, 1 = error\n  \
                      --no-color     disable colors (NO_COLOR is honoured too)\n  \
                      --flake PATH   flake.lock (or its directory) to detect channels from"
                 );
@@ -893,7 +976,7 @@ fn http_agent() -> ureq::Agent {
         .into()
 }
 
-fn main_result() -> Result<(), String> {
+fn main_result() -> Result<i32, String> {
     let opts = parse_args()?;
     let style = Style {
         enabled: opts.color,
@@ -908,6 +991,14 @@ fn main_result() -> Result<(), String> {
     let detected = resolve_channels(&channels, &local);
     let used: HashSet<String> = detected.iter().map(|d| d.name.clone()).collect();
 
+    if opts.check {
+        let updates = check_updates(&channels, &local, &detected)?;
+        for update in &updates {
+            println!("{}", update.line());
+        }
+        return Ok(if updates.is_empty() { 0 } else { EXIT_UPDATE });
+    }
+
     if opts.json {
         println!("{}", render_json(now, &channels, &detected, &local));
     } else {
@@ -919,13 +1010,16 @@ fn main_result() -> Result<(), String> {
             println!("{}", render_table(style, now, &channels, &used));
         }
     }
-    Ok(())
+    Ok(0)
 }
 
 fn main() {
-    if let Err(error) = main_result() {
-        eprintln!("status-nixos: {error}");
-        std::process::exit(1);
+    match main_result() {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("status-nixos: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -1101,6 +1195,66 @@ mod tests {
         assert_eq!(Freshness::from_age(Some(3.0 * DAY)), Freshness::Aging);
         assert_eq!(Freshness::from_age(Some(9.0 * DAY)), Freshness::Stale);
         assert_eq!(Freshness::from_age(None), Freshness::Stale);
+    }
+
+    fn channel(name: &str, revision: &str) -> Channel {
+        Channel {
+            name: name.into(),
+            revision: revision.into(),
+            status: "rolling".into(),
+            updated: Some(1_700_000_000.0),
+        }
+    }
+
+    fn detected(label: &str, name: &str, rev: Option<&str>) -> Detected {
+        Detected {
+            label: label.into(),
+            name: name.into(),
+            source: "test".into(),
+            rev: rev.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn check_compares_locked_rev_or_running_system() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let channels = [
+            channel("nixos-unstable", &new),
+            channel("nixos-25.11", &old),
+        ];
+        let local = LocalInfo {
+            revision: Some(old.clone()),
+            ..Default::default()
+        };
+
+        // Flake input pinned to an old rev: update available.
+        let flake = [detected("nixpkgs", "nixos-unstable", Some(&old))];
+        let updates = check_updates(&channels, &local, &flake).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].line(),
+            "nixos-unstable: aaaaaaaaaaaa -> bbbbbbbbbbbb (channel updated 2023-11-14 22:13:20 UTC)"
+        );
+
+        // Single classic channel: compared with the running system.
+        let single = [detected("nixos", "nixos-25.11", None)];
+        assert!(
+            check_updates(&channels, &local, &single)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Extra rev-less channel next to `nixos`: skipped, not "outdated".
+        let two = [
+            detected("nixos", "nixos-25.11", None),
+            detected("unstable", "nixos-unstable", None),
+        ];
+        assert!(check_updates(&channels, &local, &two).unwrap().is_empty());
+
+        // Nothing to compare against: an error, not "up to date".
+        let unknown = LocalInfo::default();
+        assert!(check_updates(&channels, &unknown, &single).is_err());
+        assert!(check_updates(&channels, &unknown, &[]).is_err());
     }
 
     #[test]

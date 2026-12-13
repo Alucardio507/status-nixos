@@ -91,8 +91,101 @@
           binaryPackageFor system release.assets.${system}
         else
           sourcePackageFor system;
+      # Opt-in update notifier: a systemd *user* timer runs `status-nixos
+      # --check` and shows a desktop notification once per new channel head.
+      nixosModule =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.services.status-nixos;
+          checkArgs = lib.escapeShellArgs (
+            [ "--check" ]
+            ++ lib.optionals (cfg.flake != null) [
+              "--flake"
+              cfg.flake
+            ]
+          );
+          notify = pkgs.writeShellScript "status-nixos-notify" ''
+            out=$(${lib.getExe cfg.package} ${checkArgs})
+            rc=$?
+            state="$STATE_DIRECTORY/notified"
+            case $rc in
+              0) rm -f "$state"; exit 0 ;; # up to date
+              10) ;; # update available
+              *) exit "$rc" ;; # error: already printed, unit shows as failed
+            esac
+            # Notify once per new channel head, not on every run.
+            if [ -f "$state" ] && [ "$(cat "$state")" = "$out" ]; then
+              exit 0
+            fi
+            echo "$out"
+            ${lib.getExe' pkgs.libnotify "notify-send"} \
+              --app-name=status-nixos --icon=software-update-available \
+              "NixOS update available" "$out" \
+              || echo "notify-send failed (no graphical session?)"
+            printf '%s' "$out" > "$state"
+          '';
+        in
+        {
+          options.services.status-nixos = {
+            enable = lib.mkEnableOption "the status-nixos update notifier (desktop notification when your channel has a newer revision)";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              defaultText = lib.literalExpression "status-nixos.packages.\${system}.default";
+              description = "The status-nixos package to use.";
+            };
+            interval = lib.mkOption {
+              type = lib.types.enum [
+                "hourly"
+                "daily"
+                "weekly"
+              ];
+              default = "daily";
+              description = "How often to check. Channels advance at most a few times a day.";
+            };
+            flake = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "/home/alice/nixos-config";
+              description = "flake.lock (or its directory) to detect channels from. Default: /etc/nixos, ~/.config/nixos, nix-channel, the running system.";
+            };
+          };
+
+          config = lib.mkIf cfg.enable {
+            environment.systemPackages = [ cfg.package ];
+
+            systemd.user.services.status-nixos = {
+              description = "Check for NixOS channel updates";
+              # nix-channel, nixos-version, nix
+              path = [ "/run/current-system/sw" ];
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = notify;
+                StateDirectory = "status-nixos";
+              };
+            };
+
+            systemd.user.timers.status-nixos = {
+              description = "Check for NixOS channel updates";
+              wantedBy = [ "timers.target" ];
+              timerConfig = {
+                OnCalendar = cfg.interval;
+                Persistent = true; # catch up once after the machine was off
+                RandomizedDelaySec = "1h"; # spread requests to prometheus.nixos.org
+              };
+            };
+          };
+        };
     in
     {
+      nixosModules.default = nixosModule;
+      nixosModules.status-nixos = nixosModule;
+
       packages = forAllSystems (system: rec {
         default = defaultPackageFor system;
         status-nixos = default;
@@ -101,9 +194,36 @@
       });
 
       # `nix flake check`: builds from source and runs `cargo test` in the sandbox.
-      checks = forAllSystems (system: {
-        source = self.packages.${system}.source;
-      });
+      checks = forAllSystems (
+        system:
+        {
+          source = self.packages.${system}.source;
+        }
+        # Evaluates the NixOS module and builds its systemd user units.
+        // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "-linux" system) {
+          module =
+            let
+              nixos = nixpkgs.lib.nixosSystem {
+                modules = [
+                  self.nixosModules.default
+                  {
+                    nixpkgs.hostPlatform = system;
+                    services.status-nixos.enable = true;
+                    services.status-nixos.flake = "/etc/nixos";
+                    boot.loader.grub.enable = false;
+                    fileSystems."/".device = "none";
+                    system.stateVersion = "26.05";
+                  }
+                ];
+              };
+              units = nixos.config.systemd.user.units;
+            in
+            (pkgsFor system).linkFarm "status-nixos-module" {
+              "status-nixos.service" = units."status-nixos.service".unit;
+              "status-nixos.timer" = units."status-nixos.timer".unit;
+            };
+        }
+      );
 
       apps = forAllSystems (system: {
         default = {

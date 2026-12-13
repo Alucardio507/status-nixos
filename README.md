@@ -21,8 +21,68 @@ from source instead: `nix run github:Alucardio507/status-nixos#source`.
 status-nixos              # summary box for the channel(s) you use
 status-nixos --all        # ...plus the head of every other channel (-a)
 status-nixos --json       # machine-readable output (all channels)
+status-nixos --check      # only pending updates; exit 10 if any (see below)
 status-nixos --no-color   # also honours NO_COLOR
 ```
+
+### Update check (scripts)
+```sh
+status-nixos --check      # prints nothing if up to date, one line per channel otherwise
+```
+Exit codes: `0` up to date, `10` update available, `1` error (for example, no
+channel detected). It compares the channel head with your `flake.lock` pin
+or, for classic channels, with the running system revision.
+
+## Update notifications (optional NixOS service)
+The flake has a NixOS module. When you enable it, it shows a desktop
+notification when your channel has a newer revision than you have. It is off
+by default and adds nothing to your system until you set `enable = true`.
+
+**1. Add the input** to your system flake (e.g. `/etc/nixos/flake.nix`):
+```nix
+{
+  inputs.status-nixos.url = "github:Alucardio507/status-nixos";
+  inputs.status-nixos.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, status-nixos, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        status-nixos.nixosModules.default
+      ];
+    };
+  };
+}
+```
+
+**2. Enable it** in `configuration.nix`:
+```nix
+services.status-nixos.enable = true;
+# Optional:
+# services.status-nixos.interval = "daily";            # "hourly" | "daily" | "weekly"
+# services.status-nixos.flake = "/home/me/nixos-config"; # if your flake.lock is not in /etc/nixos
+```
+
+**3. Rebuild:** `sudo nixos-rebuild switch`. `status-nixos` is also added to
+your `PATH`.
+
+How it works:
+- A systemd **user** timer runs `status-nixos --check` once a day. It catches
+  up once after the machine was off and waits a random delay of up to 1 h, so
+  machines don't all query prometheus.nixos.org at the same moment.
+- You get one notification per new channel revision, not one every day. The
+  last revision you were notified about is kept in
+  `~/.local/state/status-nixos/notified`.
+- No daemon: the check runs, exits and sends one small HTTPS request.
+
+Check that it is set up, or run it now:
+```sh
+systemctl --user list-timers status-nixos   # next run
+systemctl --user start status-nixos         # check now
+journalctl --user -u status-nixos           # what it found
+```
+
+To turn it off, remove the line (or set `enable = false`) and rebuild.
 
 ## Development
 ```sh
