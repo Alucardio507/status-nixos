@@ -61,6 +61,8 @@ services.status-nixos.enable = true;
 # Optional:
 # services.status-nixos.interval = "daily";            # "hourly" | "daily" | "weekly"
 # services.status-nixos.flake = "/home/me/nixos-config"; # if your flake.lock is not in /etc/nixos
+# services.status-nixos.tray.enable = true;             # tray icon while an update is pending (Linux)
+# services.status-nixos.notify = false;                 # tray icon only, no pop-up notification
 ```
 
 **3. Rebuild:** `sudo nixos-rebuild switch`. `status-nixos` is also added to
@@ -73,13 +75,28 @@ How it works:
 - You get one notification per new channel revision, not one every day. The
   last revision you were notified about is kept in
   `~/.local/state/status-nixos/notified`.
+- It also checks right after every `nixos-rebuild switch` and at login, so
+  the "update available" state clears as soon as you have updated.
 - No daemon: the check runs, exits and sends one small HTTPS request.
+
+### Tray icon (optional)
+With `tray.enable = true`, an icon stays in the system tray for as long as an
+update is pending. Hover over it to see which channel and revisions are
+involved. It is informational only: no menu and no actions. It works with KDE
+Plasma and any other panel that supports StatusNotifierItem (on GNOME, that
+means the AppIndicator extension).
+
+The icon is a separate small program, `status-nixos-tray` (Linux only), so the
+CLI stays free of D-Bus code. It does no network access and no checking of its
+own: the check above starts it when it finds an update, stops it once you are
+up to date, and it comes back at login while an update is still pending.
 
 Check that it is set up, or run it now:
 ```sh
 systemctl --user list-timers status-nixos   # next run
 systemctl --user start status-nixos         # check now
 journalctl --user -u status-nixos           # what it found
+systemctl --user status status-nixos-tray   # tray icon (active = update pending)
 ```
 
 To turn it off, remove the line (or set `enable = false`) and rebuild.
@@ -89,6 +106,7 @@ To turn it off, remove the line (or set `enable = false`) and rebuild.
 nix develop      # or `direnv allow`: cargo, clippy, rust-analyzer, just, ...
 just             # list recipes
 just run --json  # run the CLI
+cargo run --features tray --bin status-nixos-tray -- FILE   # tray icon showing FILE
 just check       # fmt + clippy + tests (same as the Rust CI job)
 just ci          # check + `nix flake check`
 just size        # binary size at opt-level z vs s

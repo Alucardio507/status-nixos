@@ -26,8 +26,8 @@ V="$version" perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{V}"/m' Cargo.tom
 cargo check --quiet # refreshes the status-nixos entry in Cargo.lock
 
 cargo fmt --check
-cargo clippy --locked --quiet -- -D warnings
-cargo test --locked --quiet
+cargo clippy --locked --quiet --all-features --all-targets -- -D warnings
+cargo test --locked --quiet --all-features
 
 git add Cargo.toml Cargo.lock
 git commit --quiet -m "release: ${tag}"

@@ -51,6 +51,8 @@
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
+          # The tray icon binary (StatusNotifierItem) only makes sense on Linux.
+          buildFeatures = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ "tray" ];
           # rustls' aws-lc-rs backend links nixpkgs' AWS-LC instead of
           # compiling its vendored copy.
           nativeBuildInputs = [ pkgs.pkg-config ];
@@ -77,8 +79,9 @@
           dontFixup = true;
           installPhase = ''
             mkdir -p $out/bin
-            tar -xzf $src -C $out/bin status-nixos
-            chmod +x $out/bin/status-nixos
+            # status-nixos, plus status-nixos-tray on Linux
+            tar -xzf $src -C $out/bin
+            chmod +x $out/bin/*
           '';
           meta = (metaFor pkgs) // {
             sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
@@ -109,25 +112,37 @@
               cfg.flake
             ]
           );
+          # Tray icon control: systemd starts/stops the icon, it never polls.
+          tray =
+            verb:
+            lib.optionalString cfg.tray.enable "${config.systemd.package}/bin/systemctl --user ${verb} --no-block status-nixos-tray.service";
           notify = pkgs.writeShellScript "status-nixos-notify" ''
             out=$(${lib.getExe cfg.package} ${checkArgs})
             rc=$?
+            # The pending update; also what the tray icon shows.
             state="$STATE_DIRECTORY/notified"
             case $rc in
-              0) rm -f "$state"; exit 0 ;; # up to date
+              0) # up to date
+                rm -f "$state"
+                ${tray "stop"}
+                exit 0 ;;
               10) ;; # update available
               *) exit "$rc" ;; # error: already printed, unit shows as failed
             esac
             # Notify once per new channel head, not on every run.
             if [ -f "$state" ] && [ "$(cat "$state")" = "$out" ]; then
+              ${tray "start"}
               exit 0
             fi
             echo "$out"
-            ${lib.getExe' pkgs.libnotify "notify-send"} \
-              --app-name=status-nixos --icon=software-update-available \
-              "NixOS update available" "$out" \
-              || echo "notify-send failed (no graphical session?)"
             printf '%s' "$out" > "$state"
+            ${lib.optionalString cfg.notify ''
+              ${lib.getExe' pkgs.libnotify "notify-send"} \
+                --app-name=status-nixos --icon=software-update-available \
+                "NixOS update available" "$out" \
+                || echo "notify-send failed (no graphical session?)"
+            ''}
+            ${tray "restart"}
           '';
         in
         {
@@ -154,6 +169,12 @@
               example = "/home/alice/nixos-config";
               description = "flake.lock (or its directory) to detect channels from. Default: /etc/nixos, ~/.config/nixos, nix-channel, the running system.";
             };
+            notify = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Show a desktop notification (once per new channel revision).";
+            };
+            tray.enable = lib.mkEnableOption "a tray icon (KDE Plasma or any StatusNotifierItem host) that stays while an update is pending; informational, no actions";
           };
 
           config = lib.mkIf cfg.enable {
@@ -161,6 +182,11 @@
 
             systemd.user.services.status-nixos = {
               description = "Check for NixOS channel updates";
+              # Also check after every `nixos-rebuild switch` (which restarts
+              # nixos-activation.service) and at login, so the state clears
+              # as soon as you are up to date.
+              wantedBy = [ "nixos-activation.service" ];
+              after = [ "nixos-activation.service" ];
               # nix-channel, nixos-version, nix
               path = [ "/run/current-system/sw" ];
               serviceConfig = {
@@ -177,6 +203,21 @@
                 OnCalendar = cfg.interval;
                 Persistent = true; # catch up once after the machine was off
                 RandomizedDelaySec = "1h"; # spread requests to prometheus.nixos.org
+              };
+            };
+
+            # Started/stopped by the check above; also shown again at login
+            # while an update is still pending.
+            systemd.user.services.status-nixos-tray = lib.mkIf cfg.tray.enable {
+              description = "Tray icon while a NixOS update is pending";
+              wantedBy = [ "graphical-session.target" ];
+              partOf = [ "graphical-session.target" ];
+              after = [ "graphical-session.target" ];
+              unitConfig.ConditionPathExists = "%S/status-nixos/notified";
+              serviceConfig = {
+                ExecStart = "${lib.getExe' cfg.package "status-nixos-tray"} %S/status-nixos/notified";
+                Restart = "on-failure";
+                RestartSec = "30s";
               };
             };
           };
@@ -210,6 +251,7 @@
                     nixpkgs.hostPlatform = system;
                     services.status-nixos.enable = true;
                     services.status-nixos.flake = "/etc/nixos";
+                    services.status-nixos.tray.enable = true;
                     boot.loader.grub.enable = false;
                     fileSystems."/".device = "none";
                     system.stateVersion = "26.05";
@@ -221,6 +263,7 @@
             (pkgsFor system).linkFarm "status-nixos-module" {
               "status-nixos.service" = units."status-nixos.service".unit;
               "status-nixos.timer" = units."status-nixos.timer".unit;
+              "status-nixos-tray.service" = units."status-nixos-tray.service".unit;
             };
         }
       );

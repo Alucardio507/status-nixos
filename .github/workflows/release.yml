@@ -33,9 +33,13 @@ jobs:
 
       - run: rustup update stable --no-self-update && rustup default stable
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --locked --release --target ${{ matrix.target }}
+      # Linux also gets the tray icon binary (feature "tray", StatusNotifierItem).
+      - run: cargo build --locked --release --target ${{ matrix.target }} ${{ runner.os == 'Linux' && '--features tray' || '' }}
 
-      - run: tar -czf "status-nixos-${GITHUB_REF_NAME}-${{ matrix.system }}.tar.gz" -C target/${{ matrix.target }}/release status-nixos
+      - run: |
+          bins=status-nixos
+          [ "$RUNNER_OS" = Linux ] && bins="$bins status-nixos-tray"
+          tar -czf "status-nixos-${GITHUB_REF_NAME}-${{ matrix.system }}.tar.gz" -C target/${{ matrix.target }}/release $bins
 
       - uses: actions/upload-artifact@v7
         with:

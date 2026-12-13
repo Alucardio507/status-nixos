@@ -10,8 +10,8 @@ run *args:
 # Fast local gate: exactly what the Rust CI job runs
 check:
     cargo fmt --check
-    cargo clippy --locked -- -D warnings
-    cargo test --locked
+    cargo clippy --locked --all-features --all-targets -- -D warnings
+    cargo test --locked --all-features
 
 # Everything CI runs (adds the Nix flake check)
 ci: check
